@@ -1,0 +1,239 @@
+#!/usr/bin/env ruby
+# frozen_string_literal: true
+
+require "json"
+require "optparse"
+$LOAD_PATH.unshift(File.expand_path("../lib", __dir__))
+require "solar_grid_check"
+
+def print_usage
+  puts <<~USAGE
+    Usage: solar-grid-check <command> [options]
+
+    Commands:
+      yield       Estimate UK solar PV yield, savings, CO2, and payback
+      regions     Compare all 12 UK solar regions side-by-side
+      battery     Estimate single-unit UK home battery sizing (1..15 kWh)
+      landowner   Preliminary landowner proximity & published lease-range screen
+      commercial  Screen UK commercial rooftop or car-park solar
+      postcode    Resolve a UK postcode or outward code to its UK region
+
+    Global options:
+      -v, --version  Print version
+      -h, --help     Show this help message
+  USAGE
+end
+
+command = ARGV.shift
+if command.nil? || command == "-h" || command == "--help"
+  print_usage
+  exit 0
+end
+
+if command == "-v" || command == "--version"
+  puts "solar-grid-check #{SolarGridCheck::VERSION}"
+  exit 0
+end
+
+options = { json: false, live: false }
+
+begin
+  case command
+  when "yield"
+    options[:kwp] = SolarGridCheck::Reference::DEFAULT_KWP
+    options[:orientation] = SolarGridCheck::Reference::DEFAULT_ORIENTATION
+    options[:pitch] = SolarGridCheck::Reference::DEFAULT_PITCH
+    options[:battery] = 0
+    OptionParser.new do |o|
+      o.on("--postcode CODE", String) { |v| options[:postcode] = v }
+      o.on("--region SLUG", String) { |v| options[:region] = v }
+      o.on("--kwp NUM", Float) { |v| options[:kwp] = v }
+      o.on("--orientation DIR", String) { |v| options[:orientation] = v }
+      o.on("--pitch DEG", Float) { |v| options[:pitch] = v }
+      o.on("--battery KWH", Float) { |v| options[:battery] = v }
+      o.on("--live") { options[:live] = true }
+      o.on("--json") { options[:json] = true }
+    end.parse!(ARGV)
+
+    data = if options[:live]
+             SolarGridCheck::McpClient.new.estimate_uk_solar_yield(
+               region: options[:region],
+               postcode_prefix: options[:postcode],
+               system_kwp: options[:kwp],
+               roof_orientation: options[:orientation],
+               roof_pitch_deg: options[:pitch],
+               battery_kwh: options[:battery]
+             )
+           else
+             SolarGridCheck.estimate_uk_solar_yield(
+               region: options[:region],
+               postcode_prefix: options[:postcode],
+               system_kwp: options[:kwp],
+               roof_orientation: options[:orientation],
+               roof_pitch_deg: options[:pitch],
+               battery_kwh: options[:battery]
+             )
+           end
+
+    if options[:json]
+      puts JSON.pretty_generate(data)
+    else
+      pb = data["paybackRangeYears"]
+      puts "#{data['region']} (#{data['kwp']} kWp, #{data['orientation']} #{data['pitch']}\u00B0, " \
+           "battery #{data['batteryKwh']} kWh): #{data['estimatedAnnualKwh']} kWh/yr, " \
+           "\u00A3#{data['totalAnnualBenefitGbp']}/yr, #{data['estimatedCo2SavedKg']} kg CO2/yr, " \
+           "payback #{pb['min']}\u2013#{pb['max']} yrs"
+    end
+
+  when "regions"
+    options[:kwp] = SolarGridCheck::Reference::DEFAULT_KWP
+    options[:orientation] = SolarGridCheck::Reference::DEFAULT_ORIENTATION
+    options[:pitch] = SolarGridCheck::Reference::DEFAULT_PITCH
+    OptionParser.new do |o|
+      o.on("--kwp NUM", Float) { |v| options[:kwp] = v }
+      o.on("--orientation DIR", String) { |v| options[:orientation] = v }
+      o.on("--pitch DEG", Float) { |v| options[:pitch] = v }
+      o.on("--live") { options[:live] = true }
+      o.on("--json") { options[:json] = true }
+    end.parse!(ARGV)
+
+    data = if options[:live]
+             SolarGridCheck::McpClient.new.compare_uk_solar_regions(
+               system_kwp: options[:kwp],
+               roof_orientation: options[:orientation],
+               roof_pitch_deg: options[:pitch]
+             )
+           else
+             SolarGridCheck.compare_uk_solar_regions(
+               system_kwp: options[:kwp],
+               roof_orientation: options[:orientation],
+               roof_pitch_deg: options[:pitch]
+             )
+           end
+
+    if options[:json]
+      puts JSON.pretty_generate(data)
+    else
+      data["regions"].each do |row|
+        puts format("%-18s %4d kWh/kWp  %5d kWh/yr  \u00A3%d/yr", row["region"], row["specificYieldKwhPerKwp"], row["estimatedAnnualKwh"], row["totalAnnualBenefitGbp"])
+      end
+    end
+
+  when "battery"
+    options[:annual_bill] = 1400
+    options[:has_solar] = true
+    options[:solar_kwp] = SolarGridCheck::Reference::DEFAULT_KWP
+    options[:tariff] = "smart_ev"
+    OptionParser.new do |o|
+      o.on("--annual-bill GBP", Float) { |v| options[:annual_bill] = v }
+      o.on("--no-solar") { options[:has_solar] = false }
+      o.on("--solar-kwp KWP", Float) { |v| options[:solar_kwp] = v }
+      o.on("--battery KWH", Float) { |v| options[:battery] = v }
+      o.on("--tariff TYPE", String) { |v| options[:tariff] = v }
+      o.on("--live") { options[:live] = true }
+      o.on("--json") { options[:json] = true }
+    end.parse!(ARGV)
+
+    data = if options[:live]
+             SolarGridCheck::McpClient.new.estimate_home_battery_sizing(
+               annual_bill_gbp: options[:annual_bill],
+               has_solar: options[:has_solar],
+               solar_size_kwp: options[:solar_kwp],
+               battery_kwh: options[:battery],
+               tariff_type: options[:tariff]
+             )
+           else
+             SolarGridCheck.estimate_home_battery_sizing(
+               annual_bill_gbp: options[:annual_bill],
+               has_solar: options[:has_solar],
+               solar_size_kwp: options[:solar_kwp],
+               battery_kwh: options[:battery],
+               tariff_type: options[:tariff]
+             )
+           end
+
+    if options[:json]
+      puts JSON.pretty_generate(data)
+    else
+      sel = data["selected"]
+      rec = sel["recommendedBattery"]
+      puts "Recommended: #{rec['name']} (#{data['inputs']['batteryKwh']} kWh) \u2014 " \
+           "\u00A3#{sel['annualSavingsGbp']}/yr (\u00A3#{sel['monthlySavingsGbp']}/mo), " \
+           "payback #{sel['paybackYears'] || '>15'} yrs"
+    end
+
+  when "landowner"
+    options[:voltage] = "33kV"
+    OptionParser.new do |o|
+      o.on("--acres NUM", Float) { |v| options[:acres] = v }
+      o.on("--distance-miles NUM", Float) { |v| options[:distance_miles] = v }
+      o.on("--voltage TIER", String) { |v| options[:voltage] = v }
+      o.on("--headroom RAG", String) { |v| options[:headroom] = v }
+      o.on("--available-mw NUM", Float) { |v| options[:available_mw] = v }
+      o.on("--tia-mw NUM", Float) { |v| options[:tia_mw] = v }
+      o.on("--json") { options[:json] = true }
+    end.parse!(ARGV)
+    raise ArgumentError, "--acres and --distance-miles are required." if options[:acres].nil? || options[:distance_miles].nil?
+
+    data = SolarGridCheck.screen_landowner_site(
+      acres: options[:acres],
+      distance_miles: options[:distance_miles],
+      voltage: options[:voltage],
+      headroom_status: options[:headroom],
+      available_mw: options[:available_mw],
+      tia_mw: options[:tia_mw]
+    )
+    if options[:json]
+      puts JSON.pretty_generate(data)
+    else
+      v = data["viability"]
+      r = data["revenue"]
+      puts "[#{v['status']}] #{v['title']} \u2014 Solar lease range: \u00A3#{r['solarYearlyLow']}\u2013\u00A3#{r['solarYearlyHigh']}/yr"
+    end
+
+  when "commercial"
+    OptionParser.new do |o|
+      o.on("--asset-type TYPE", String) { |v| options[:asset_type] = v }
+      o.on("--size NUM", Float) { |v| options[:size] = v }
+      o.on("--spaces NUM", Float) { |v| options[:spaces] = v }
+      o.on("--monthly-bill GBP", Float) { |v| options[:monthly_bill] = v }
+      o.on("--json") { options[:json] = true }
+    end.parse!(ARGV)
+    raise ArgumentError, "--asset-type and --size are required." if options[:asset_type].nil? || options[:size].nil?
+
+    data = SolarGridCheck.calculate_commercial_solar(
+      asset_type: options[:asset_type],
+      size: options[:size],
+      spaces: options[:spaces],
+      monthly_bill: options[:monthly_bill]
+    )
+    if options[:json]
+      puts JSON.pretty_generate(data)
+    else
+      puts format("%.1f kWp, %.0f kWh/yr, %.2f tCO2e/yr, PPA eligible: %s", data["kwp"], data["generation"], data["co2"], data["ppaEligible"])
+    end
+
+  when "postcode"
+    OptionParser.new do |o|
+      o.on("--json") { options[:json] = true }
+    end.parse!(ARGV)
+    code = ARGV.shift
+    parsed = SolarGridCheck.parse_uk_postcode(code.to_s)
+    raise ArgumentError, "Unrecognised UK postcode or outward code." unless parsed
+
+    if options[:json]
+      puts JSON.pretty_generate(parsed)
+    else
+      reg = parsed["region"]
+      puts "#{parsed['outwardCode']} -> #{reg['name']} (#{reg['slug']}, #{reg['baseYieldKwhPerKwp']} kWh/kWp)"
+    end
+
+  else
+    warn "Unknown command: #{command}"
+    print_usage
+    exit 2
+  end
+rescue ArgumentError, SolarGridCheck::McpError, OptionParser::ParseError => e
+  warn "Error: #{e.message}"
+  exit 2
+end
