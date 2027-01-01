@@ -23,13 +23,14 @@ module SolarGridCheck
       Estimator.get_effective_orientation_factor(orientation, pitch_deg)
     end
 
-    def calculate_uk_solar_estimate(postcode: nil, region: nil, kwp: Reference::DEFAULT_KWP, orientation: Reference::DEFAULT_ORIENTATION, pitch: Reference::DEFAULT_PITCH)
+    def calculate_uk_solar_estimate(postcode: nil, region: nil, kwp: Reference::DEFAULT_KWP, orientation: Reference::DEFAULT_ORIENTATION, pitch: Reference::DEFAULT_PITCH, now: nil)
       Estimator.calculate_uk_solar_estimate(
         postcode: postcode,
         region: region,
         kwp: kwp,
         orientation: orientation,
-        pitch: pitch
+        pitch: pitch,
+        now: now
       )
     end
 
@@ -39,7 +40,8 @@ module SolarGridCheck
       system_kwp: Reference::DEFAULT_KWP,
       roof_orientation: Reference::DEFAULT_ORIENTATION,
       roof_pitch_deg: Reference::DEFAULT_PITCH,
-      battery_kwh: 0
+      battery_kwh: 0,
+      now: nil
     )
       Estimator.estimate_uk_solar_yield(
         region: region,
@@ -47,19 +49,22 @@ module SolarGridCheck
         system_kwp: system_kwp,
         roof_orientation: roof_orientation,
         roof_pitch_deg: roof_pitch_deg,
-        battery_kwh: battery_kwh
+        battery_kwh: battery_kwh,
+        now: now
       )
     end
 
     def compare_uk_solar_regions(
       system_kwp: Reference::DEFAULT_KWP,
       roof_orientation: Reference::DEFAULT_ORIENTATION,
-      roof_pitch_deg: Reference::DEFAULT_PITCH
+      roof_pitch_deg: Reference::DEFAULT_PITCH,
+      now: nil
     )
       Estimator.compare_uk_solar_regions(
         system_kwp: system_kwp,
         roof_orientation: roof_orientation,
-        roof_pitch_deg: roof_pitch_deg
+        roof_pitch_deg: roof_pitch_deg,
+        now: now
       )
     end
 
@@ -68,14 +73,20 @@ module SolarGridCheck
       has_solar: true,
       solar_size_kwp: Reference::DEFAULT_KWP,
       battery_kwh: nil,
-      tariff_type: "smart_ev"
+      tariff_type: nil,
+      peak_rate_gbp_per_kwh: nil,
+      off_peak_rate_gbp_per_kwh: nil,
+      now: nil
     )
       Estimator.estimate_home_battery_sizing(
         annual_bill_gbp: annual_bill_gbp,
         has_solar: has_solar,
         solar_size_kwp: solar_size_kwp,
         battery_kwh: battery_kwh,
-        tariff_type: tariff_type
+        tariff_type: tariff_type,
+        peak_rate_gbp_per_kwh: peak_rate_gbp_per_kwh,
+        off_peak_rate_gbp_per_kwh: off_peak_rate_gbp_per_kwh,
+        now: now
       )
     end
 

@@ -8,8 +8,8 @@ Gem::Specification.new do |spec|
   spec.authors       = ["SolarGridCheck (Known by One, LLC)"]
   spec.email         = ["contact@solargridcheck.co.uk"]
 
-  spec.summary       = "Zero-dependency UK solar PV yield, home battery sizing, landowner preliminary grid screen, CLI, and MCP v1.0.1 client"
-  spec.description   = "Pure Ruby 2.6+ library and CLI maintained by SolarGridCheck (Known by One, LLC) providing indicative UK solar PV yield, savings, DESNZ 2026 CO2 offset (0.131 kgCO2e/kWh), and payback estimates across all 121 UK postcode areas and 12 UK regions using SolarGridCheck conservative UK regional benchmark yields and the Ofgem Oct-Dec 2026 cap (26.32p/kWh), single-unit UK home battery sizing (1-15 kWh), commercial solar screening, landowner preliminary proximity screening, and a Net::HTTP client for SolarGridCheck's stateless MCP v1.0.1 endpoint."
+  spec.summary       = "Zero-dependency UK solar PV yield, home battery sizing, landowner preliminary grid screen, CLI, and MCP client"
+  spec.description   = "Pure Ruby 2.6+ library and CLI maintained by SolarGridCheck (Known by One, LLC) providing indicative UK solar PV yield, savings, DESNZ 2026 CO2 offset (0.131 kgCO2e/kWh), and payback estimates across all 121 UK postcode areas and 12 UK regions using SolarGridCheck conservative UK regional benchmark yields and the Ofgem price cap for the date (Great Britain), single-unit UK home battery sizing (1-15 kWh), commercial solar screening, landowner preliminary proximity screening, and a Net::HTTP client for SolarGridCheck's stateless MCP endpoint."
   spec.homepage      = "https://solargridcheck.co.uk"
   spec.license       = "MIT"
   spec.required_ruby_version = ">= 2.6.0"

@@ -7,16 +7,13 @@ module SolarGridCheck
     DEVELOPERS_URL = "https://solargridcheck.co.uk/developers"
     MCP_ENDPOINT = "https://solargridcheck.co.uk/api/mcp"
     MCP_SERVER_NAME = "uk.co.solargridcheck/uk-solar-estimator"
-    MCP_SERVER_VERSION = "1.0.1"
     MCP_PROTOCOL_VERSIONS = ["2025-11-25", "2025-06-18", "2024-11-05"].freeze
 
     YIELD_SOURCE_LABEL = "SolarGridCheck conservative UK regional benchmark yields (approx. 6\u201310% below PVGIS 5.3 city values)"
     PRICES_CHECKED = "23 September 2026"
 
+    # Dates of the inputs every result can use. data_as_of adds the Ofgem figures a result used.
     DATA_AS_OF = {
-      "importTariff" => "Ofgem price cap Oct-Dec 2026: 26.32p/kWh, 0% VAT (valid to 31 Dec 2026)",
-      "smartTariff" => "Smart EV tariff 28p day / 8p night: June 2026",
-      "segExport" => "SEG export 12p/kWh typical: March 2026",
       "batteryPricesChecked" => PRICES_CHECKED,
       "carbonFactor" => "DESNZ GHG conversion factors 2026 (published June 2026)",
       "regionalYields" => "SolarGridCheck regional benchmark yields, compared with PVGIS 5.3 on 11 December 2026"
@@ -34,8 +31,6 @@ module SolarGridCheck
     CO2_KG_PER_KWH = 0.131
     CO2_FACTOR_LABEL = "DESNZ 2026 UK grid electricity factor"
 
-    DOMESTIC_IMPORT_RATE = 0.2632
-    DOMESTIC_EXPORT_RATE = 0.12
     DOMESTIC_SELF_USE_SHARE = 0.35
     DOMESTIC_COST_PER_KWP_LOW = 1250
     DOMESTIC_COST_PER_KWP_HIGH = 1650
@@ -214,38 +209,105 @@ module SolarGridCheck
       "TQ" => "South West", "TR" => "South West"
     }.freeze
 
-    TARIFFS = [
+    # Electricity single-rate unit rates, average for England, Scotland and Wales, no VAT.
+    # Source: OFGEM_CAP_SOURCE. "start" is inclusive, "end" exclusive, both midnight in London.
+    # After the last period ends, domestic estimates carry no money figures until a release adds the next one.
+    OFGEM_CAP_PERIODS = [
       {
-        "key" => "smart_ev",
-        "label" => "Smart EV tariff (e.g. Octopus Go)",
-        "detail" => "~28p day \u00B7 8p night",
-        "peak" => 0.28,
-        "offPeak" => 0.08
+        "label" => "Oct-Dec 2026", "lastDay" => "31 Dec 2026",
+        "start" => Time.utc(2026, 9, 30, 23), "end" => Time.utc(2027, 1, 1),
+        "gbpPerKwh" => 0.2632, "standardCreditGbpPerKwh" => 0.278
       }.freeze,
       {
-        "key" => "standard_variable",
-        "label" => "Standard variable (Ofgem cap)",
-        "detail" => "26.3p flat \u00B7 Oct\u2013Dec 2026",
-        "peak" => 0.2632,
-        "offPeak" => nil
-      }.freeze,
-      {
-        "key" => "fixed",
-        "label" => "Fixed deal",
-        "detail" => "~24p flat",
-        "peak" => 0.24,
-        "offPeak" => nil
-      }.freeze,
-      {
-        "key" => "no_direct_debit",
-        "label" => "No direct debit",
-        "detail" => "~27.6p flat",
-        "peak" => 0.276,
-        "offPeak" => nil
+        "label" => "Jan-Mar 2027", "lastDay" => "31 Mar 2027",
+        "start" => Time.utc(2027, 1, 1), "end" => Time.utc(2027, 3, 31, 23),
+        "gbpPerKwh" => 0.3269, "standardCreditGbpPerKwh" => 0.3452
       }.freeze
     ].freeze
 
-    TARIFF_KEY_MAP = TARIFFS.each_with_object({}) { |t, acc| acc[t["key"]] = t }.freeze
+    # Export income per kWh: Ofgem's SEG annual report for April 2025 to March 2026, dataset Fig. 4.3,
+    # solar PV up to 4 kW: 13.19p/kWh paid on average, rounded down. An average of what suppliers paid,
+    # not an offer: most SEG payments were on tariffs that carry conditions.
+    SEG_AVERAGE_EXPORT_RATE = 0.13
+    SEG_EXPORT_LABEL = "SEG export 13p/kWh: average payment to solar up to 4 kW, Apr 2025-Mar 2026 (13.2p), " \
+      "calculated from Figure 4.3 of Ofgem's SEG annual report and rounded down"
+
+    CARBON_ATTRIBUTION = {
+      "source" => "DESNZ 2026 GHG Conversion Factors",
+      "sourceUrl" => "https://www.gov.uk/government/publications/greenhouse-gas-reporting-conversion-factors-2026",
+      "licence" => "UK Open Government Licence v3.0",
+      "licenceUrl" => "https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/",
+      "statement" => "Contains public sector information licensed under the Open Government Licence v3.0."
+    }.freeze
+    OFGEM_CAP_SOURCE = {
+      "source" => "Ofgem, Energy price cap unit rates and standing charges",
+      "sourceUrl" => "" \
+        "https://www.ofgem.gov.uk/your-energy-supply/your-energy-bill/energy-price-cap-unit-rates-and-standing-charges",
+      "licence" => "UK Open Government Licence v3.0",
+      "licenceUrl" => "https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/",
+      "statement" => "Contains Ofgem information \u00A9 Crown copyright, licensed under the Open Government Licence " \
+        "v3.0."
+    }.freeze
+    SEG_REPORT_SOURCE = {
+      "source" => "Ofgem, Smart Export Guarantee (SEG) Annual Report - April 2025 to March 2026",
+      "sourceUrl" => "" \
+        "https://www.ofgem.gov.uk/transparency-document/smart-export-guarantee-seg-annual-report-april-2025-march-2026",
+      "licence" => "UK Open Government Licence v3.0",
+      "licenceUrl" => "https://www.nationalarchives.gov.uk/doc/open-government-licence/version/3/",
+      "statement" => "Contains Ofgem information \u00A9 Crown copyright 2026, licensed under the Open Government " \
+        "Licence v3.0."
+    }.freeze
+
+    NI_FINANCIALS_UNAVAILABLE = {
+      "code" => "financials_unavailable_for_region",
+      "message" => "Savings and payback are not available for Northern Ireland: the Ofgem price cap and the " \
+        "Smart Export Guarantee cover Great Britain only."
+    }.freeze
+    TARIFF_PERIOD_UNAVAILABLE = {
+      "code" => "tariff_period_unavailable",
+      "message" => "Savings and payback are not available today: we hold no Ofgem price cap rate for the " \
+        "current quarter."
+    }.freeze
+
+    TARIFF_KEYS = %w[smart_ev standard_variable fixed no_direct_debit].freeze
+    MIN_PEAK_RATE = 0.01
+    MAX_RATE = 1.0
+    NO_OFF_PEAK_NOTE = "No off-peak rate was given, so the Ofgem price cap is used as a flat rate and night " \
+      "charging is counted as saving nothing. To include it, give the day and night rates from the " \
+      "electricity bill as peakRateGbpPerKwh and offPeakRateGbpPerKwh."
+    FIXED_NOTE = "No rate was given for the fixed deal, so the Ofgem price cap is used. To use the deal's own " \
+      "rate, give it as peakRateGbpPerKwh."
+
+    # The Ofgem cap period that covers +now+ (default: the current time), or nil when none is bundled.
+    def self.import_cap_at(now = nil)
+      at = now || Time.now
+      OFGEM_CAP_PERIODS.find { |p| at >= p["start"] && at < p["end"] }
+    end
+
+    def self.import_tariff_label(cap, standard_credit: false)
+      rate = standard_credit ? cap["standardCreditGbpPerKwh"] : cap["gbpPerKwh"]
+      payment = standard_credit ? "standard credit" : "Direct Debit"
+      "Ofgem price cap #{cap['label']}, Great Britain #{payment} average: " \
+        "#{format('%.2f', rate * 100)}p/kWh, 0% VAT (valid to #{cap['lastDay']})"
+    end
+
+    # DATA_AS_OF plus the Ofgem figures a result used.
+    def self.data_as_of(cap = nil, seg: false, standard_credit: false)
+      dates = DATA_AS_OF.dup
+      dates["importTariff"] = import_tariff_label(cap, standard_credit: standard_credit) if cap
+      dates["segExport"] = SEG_EXPORT_LABEL if seg
+      dates
+    end
+
+    # The DESNZ credit, plus a credit for each Ofgem document a result used.
+    def self.source_attribution(cap: false, seg: false)
+      credit = CARBON_ATTRIBUTION.dup
+      sources = []
+      sources << OFGEM_CAP_SOURCE.dup if cap
+      sources << SEG_REPORT_SOURCE.dup if seg
+      credit["tariffSources"] = sources unless sources.empty?
+      credit
+    end
 
     # 6 currently installed UK home battery systems only (prices checked 23 September 2026)
     INSTALLED_BATTERIES = [
@@ -255,8 +317,7 @@ module SolarGridCheck
         "usableKwh" => 13.5,
         "usableCapacity" => "13.5 kWh",
         "costRange" => { "low" => 7400, "high" => 11_000 }.freeze,
-        "warranty" => "10 years (80% capacity retention)",
-        "bestFor" => "Best overall \u2014 integrated inverter, large capacity, whole-home backup"
+        "warranty" => "10 years (80% capacity retention)"
       }.freeze,
       {
         "name" => "Myenergi Libbi 5 kWh",
@@ -264,8 +325,7 @@ module SolarGridCheck
         "usableKwh" => 5.0,
         "usableCapacity" => "5 kWh",
         "costRange" => { "low" => 4250, "high" => 5550 }.freeze,
-        "warranty" => "10 years (battery + inverter)",
-        "bestFor" => "Best for Myenergi ecosystem (Zappi + Eddi users)"
+        "warranty" => "10 years (battery + inverter)"
       }.freeze,
       {
         "name" => "Sunsynk 5.12 kWh",
@@ -273,8 +333,7 @@ module SolarGridCheck
         "usableKwh" => 5.12,
         "usableCapacity" => "5.12 kWh",
         "costRange" => { "low" => 3700, "high" => 4300 }.freeze,
-        "warranty" => "5 years product, 10 years performance",
-        "bestFor" => "Best installer favourite \u2014 flexible and competitively priced"
+        "warranty" => "5 years product, 10 years performance"
       }.freeze,
       {
         "name" => "Fox ESS EP12 11.52 kWh",
@@ -282,8 +341,7 @@ module SolarGridCheck
         "usableKwh" => 10.37,
         "usableCapacity" => "10.37 kWh",
         "costRange" => { "low" => 4400, "high" => 5750 }.freeze,
-        "warranty" => "10 years (70% capacity retention or 43.19 MWh throughput)",
-        "bestFor" => "Best value per kWh: 10.4 kWh usable in one wall-mounted battery"
+        "warranty" => "10 years (70% capacity retention or 43.19 MWh throughput)"
       }.freeze,
       {
         "name" => "Sigenergy SigenStor 9 kWh",
@@ -291,8 +349,7 @@ module SolarGridCheck
         "usableKwh" => 8.76,
         "usableCapacity" => "8.76 kWh",
         "costRange" => { "low" => 5700, "high" => 7000 }.freeze,
-        "warranty" => "10 years (60% capacity retention or 30.66 MWh throughput)",
-        "bestFor" => "Best all-in-one: solar inverter, battery and optional DC EV charger in one stack"
+        "warranty" => "10 years (60% capacity retention or 30.66 MWh throughput)"
       }.freeze,
       {
         "name" => "BYD Battery-Box HVS 5.1",
@@ -300,8 +357,7 @@ module SolarGridCheck
         "usableKwh" => 5.12,
         "usableCapacity" => "5.12 kWh",
         "costRange" => { "low" => 5000, "high" => 7500 }.freeze,
-        "warranty" => "10 years",
-        "bestFor" => "Best premium \u2014 commercial-grade chemistry, wide inverter choice"
+        "warranty" => "10 years"
       }.freeze
     ].freeze
 

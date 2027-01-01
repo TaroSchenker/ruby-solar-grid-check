@@ -37,6 +37,15 @@ module SolarGridCheck
       f == f.to_i ? f.to_i : f
     end
 
+    def payback_range(cost_low, cost_high, annual_benefit)
+      return { "min" => 0, "max" => 0 } unless annual_benefit > 0
+
+      {
+        "min" => clean_num(js_round_decimals(cost_low.to_f / annual_benefit, 1)),
+        "max" => clean_num(js_round_decimals(cost_high.to_f / annual_benefit, 1))
+      }
+    end
+
     def check_number(value, name, min_val, max_val)
       unless value.is_a?(Numeric) && value.to_f.finite?
         raise ArgumentError, "#{name} must be a number between #{min_val} and #{max_val}."
@@ -127,7 +136,7 @@ module SolarGridCheck
       { "low" => js_round(low * scale), "high" => js_round(high * scale) }
     end
 
-    def calculate_uk_solar_estimate(postcode: nil, region: nil, kwp: DEFAULT_KWP, orientation: DEFAULT_ORIENTATION, pitch: DEFAULT_PITCH)
+    def calculate_uk_solar_estimate(postcode: nil, region: nil, kwp: DEFAULT_KWP, orientation: DEFAULT_ORIENTATION, pitch: DEFAULT_PITCH, now: nil)
       raw_postcode = postcode.is_a?(String) ? postcode.strip : ""
       raw_region = region.is_a?(String) ? region.strip : ""
 
@@ -173,32 +182,47 @@ module SolarGridCheck
       is_commercial = kwp_rounded >= COMMERCIAL_THRESHOLD_KWP
       profile = is_commercial ? "commercial" : "domestic"
       self_use_share = is_commercial ? COMMERCIAL_SELF_USE_SHARE : DOMESTIC_SELF_USE_SHARE
-      import_rate = is_commercial ? COMMERCIAL_IMPORT_RATE : DOMESTIC_IMPORT_RATE
-      export_rate = is_commercial ? COMMERCIAL_EXPORT_RATE : DOMESTIC_EXPORT_RATE
       cost_low_rate = is_commercial ? COMMERCIAL_COST_PER_KWP_LOW : DOMESTIC_COST_PER_KWP_LOW
       cost_high_rate = is_commercial ? COMMERCIAL_COST_PER_KWP_HIGH : DOMESTIC_COST_PER_KWP_HIGH
 
-      self_consumed_kwh = estimated_annual_kwh * self_use_share
-      exported_kwh = estimated_annual_kwh - self_consumed_kwh
-      estimated_annual_savings = js_round(self_consumed_kwh * import_rate + exported_kwh * export_rate)
       estimated_co2_kg = js_round(estimated_annual_kwh * CO2_KG_PER_KWH)
 
       cost_low = js_round(kwp_rounded * cost_low_rate)
       cost_high = js_round(kwp_rounded * cost_high_rate)
-      payback_min = estimated_annual_savings > 0 ? js_round_decimals(cost_low.to_f / estimated_annual_savings, 1) : 0.0
-      payback_max = estimated_annual_savings > 0 ? js_round_decimals(cost_high.to_f / estimated_annual_savings, 1) : 0.0
 
-      methodology = if is_commercial
+      cap = is_commercial ? nil : Reference.import_cap_at(now)
+      unavailable = if resolved_region["slug"] == "northern-ireland"
+                      NI_FINANCIALS_UNAVAILABLE
+                    elsif !is_commercial && cap.nil?
+                      TARIFF_PERIOD_UNAVAILABLE
+                    end
+      cap = nil if unavailable
+
+      import_rate = export_rate = estimated_annual_savings = payback = nil
+      unless unavailable
+        import_rate = cap ? cap["gbpPerKwh"] : COMMERCIAL_IMPORT_RATE
+        export_rate = cap ? SEG_AVERAGE_EXPORT_RATE : COMMERCIAL_EXPORT_RATE
+        self_consumed_kwh = estimated_annual_kwh * self_use_share
+        exported_kwh = estimated_annual_kwh - self_consumed_kwh
+        estimated_annual_savings = js_round(self_consumed_kwh * import_rate + exported_kwh * export_rate)
+        payback = payback_range(cost_low, cost_high, estimated_annual_savings)
+      end
+
+      methodology = if unavailable
+                      "#{YIELD_SOURCE_LABEL}; #{CO2_FACTOR_LABEL} (#{CO2_KG_PER_KWH} kgCO2e/kWh)."
+                    elsif is_commercial
                       "#{YIELD_SOURCE_LABEL}; commercial assumptions: 75% daytime self-consumption at " \
                         "25p/kWh retail, 25% export at 5p/kWh SEG, \u00A3850-\u00A31,100/kWp ex-VAT installed; " \
                         "#{CO2_FACTOR_LABEL} (#{CO2_KG_PER_KWH} kgCO2e/kWh)."
                     else
                       "#{YIELD_SOURCE_LABEL}; domestic assumptions: 35% self-consumption without battery at " \
-                        "26.32p/kWh (Ofgem Q4 2026 cap, 0% VAT), 65% export at 12p/kWh typical SEG, " \
+                        "#{format('%.2f', cap['gbpPerKwh'] * 100)}p/kWh (Ofgem price cap #{cap['label']}, " \
+                        "Great Britain Direct Debit average, 0% VAT), 65% export at 13p/kWh (average SEG payment to " \
+                        "solar up to 4 kW, Apr 2025-Mar 2026, calculated from Ofgem data and rounded down), " \
                         "\u00A31,250-\u00A31,650/kWp installed; #{CO2_FACTOR_LABEL} (#{CO2_KG_PER_KWH} kgCO2e/kWh)."
                     end
 
-      {
+      result = {
         "region" => resolved_region["name"],
         "regionSlug" => resolved_region["slug"],
         "outwardCode" => outward_code,
@@ -209,7 +233,7 @@ module SolarGridCheck
         "estimatedAnnualKwh" => estimated_annual_kwh,
         "estimatedAnnualSavingsGbp" => estimated_annual_savings,
         "estimatedCo2SavedKg" => estimated_co2_kg,
-        "paybackRangeYears" => { "min" => clean_num(payback_min), "max" => clean_num(payback_max) },
+        "paybackRangeYears" => payback,
         "assumptions" => {
           "profile" => profile,
           "baseRegionalYieldKwhPerKwp" => base_yield,
@@ -223,9 +247,12 @@ module SolarGridCheck
           "methodology" => methodology
         },
         "calculatorUrl" => CALCULATOR_URL,
-        "dataAsOf" => DATA_AS_OF.dup,
-        "disclaimer" => ESTIMATE_DISCLAIMER
+        "dataAsOf" => Reference.data_as_of(cap, seg: !cap.nil?),
+        "disclaimer" => ESTIMATE_DISCLAIMER,
+        "attribution" => Reference.source_attribution(cap: !cap.nil?, seg: !cap.nil?)
       }
+      result["financialsUnavailable"] = unavailable.dup if unavailable
+      result
     end
 
     def estimate_uk_solar_yield(
@@ -234,7 +261,8 @@ module SolarGridCheck
       system_kwp: DEFAULT_KWP,
       roof_orientation: DEFAULT_ORIENTATION,
       roof_pitch_deg: DEFAULT_PITCH,
-      battery_kwh: 0
+      battery_kwh: 0,
+      now: nil
     )
       unless battery_kwh.is_a?(Numeric) && battery_kwh.to_f.finite?
         raise ArgumentError, "batteryKwh must be 0 (solar only) or a number between #{MIN_BATTERY_KWH.to_i} and #{MAX_BATTERY_KWH.to_i}."
@@ -251,7 +279,8 @@ module SolarGridCheck
         region: region,
         kwp: system_kwp,
         orientation: roof_orientation,
-        pitch: roof_pitch_deg
+        pitch: roof_pitch_deg,
+        now: now
       )
 
       estimated_annual_kwh = base["estimatedAnnualKwh"]
@@ -264,61 +293,22 @@ module SolarGridCheck
       base_self_use_kwh = estimated_annual_kwh * self_use_share
       base_exportable_kwh = estimated_annual_kwh - base_self_use_kwh
 
-      if bat_rounded == 0.0
-        return base.merge(
-          "batteryKwh" => 0,
-          "selfConsumptionPercent" => js_round(self_use_share * 100.0),
-          "selfConsumedKwh" => js_round(base_self_use_kwh),
-          "exportedKwh" => js_round(base_exportable_kwh),
-          "annualBillSavingsGbp" => js_round(base_self_use_kwh * import_rate),
-          "annualSegExportGbp" => js_round(base_exportable_kwh * export_rate),
-          "totalAnnualBenefitGbp" => base["estimatedAnnualSavingsGbp"],
-          "combinedCostRangeGbp" => { "low" => solar_cost["low"], "high" => solar_cost["high"] },
-          "batteryAddon" => nil,
-          "dataAsOf" => DATA_AS_OF.dup,
-          "disclaimer" => ESTIMATE_DISCLAIMER
-        )
-      end
-
-      charge_capacity_annual = bat_rounded * EFFECTIVE_CYCLES_PER_YEAR
-      solar_charged_kwh = [charge_capacity_annual, base_exportable_kwh].min
+      solar_charged_kwh = [bat_rounded * EFFECTIVE_CYCLES_PER_YEAR, base_exportable_kwh].min
       solar_delivered_kwh = solar_charged_kwh * ROUND_TRIP_EFFICIENCY
-      remaining_exported_kwh = [0.0, base_exportable_kwh - solar_charged_kwh].max
+      exported_kwh = [0.0, base_exportable_kwh - solar_charged_kwh].max
+      self_consumed_kwh = base_self_use_kwh + solar_delivered_kwh
 
-      total_self_consumed_kwh = base_self_use_kwh + solar_delivered_kwh
-      annual_bill_savings = js_round(total_self_consumed_kwh * import_rate)
-      annual_seg_export = js_round(remaining_exported_kwh * export_rate)
-      total_annual_benefit = js_round(total_self_consumed_kwh * import_rate + remaining_exported_kwh * export_rate)
-
-      ref_battery = find_nearest_installed_battery(bat_rounded)
-      bat_cost = estimate_battery_cost_range(bat_rounded, ref_battery)
-      combined_cost = {
-        "low" => solar_cost["low"] + bat_cost["low"],
-        "high" => solar_cost["high"] + bat_cost["high"]
-      }
-
-      payback_min = total_annual_benefit > 0 ? js_round_decimals(combined_cost["low"].to_f / total_annual_benefit, 1) : 0.0
-      payback_max = total_annual_benefit > 0 ? js_round_decimals(combined_cost["high"].to_f / total_annual_benefit, 1) : 0.0
-      self_consumption_pct = if estimated_annual_kwh > 0
-                               [100, js_round((total_self_consumed_kwh / estimated_annual_kwh) * 100.0)].min
-                             else
-                               0
-                             end
-
-      bat_clean = clean_num(bat_rounded)
-      base.merge(
-        "estimatedAnnualSavingsGbp" => total_annual_benefit,
-        "paybackRangeYears" => { "min" => clean_num(payback_min), "max" => clean_num(payback_max) },
-        "batteryKwh" => bat_clean,
-        "selfConsumptionPercent" => self_consumption_pct,
-        "selfConsumedKwh" => js_round(total_self_consumed_kwh),
-        "exportedKwh" => js_round(remaining_exported_kwh),
-        "annualBillSavingsGbp" => annual_bill_savings,
-        "annualSegExportGbp" => annual_seg_export,
-        "totalAnnualBenefitGbp" => total_annual_benefit,
-        "combinedCostRangeGbp" => combined_cost,
-        "batteryAddon" => {
-          "batteryKwh" => bat_clean,
+      combined_cost = solar_cost.dup
+      battery_addon = nil
+      if bat_rounded > 0.0
+        ref_battery = find_nearest_installed_battery(bat_rounded)
+        bat_cost = estimate_battery_cost_range(bat_rounded, ref_battery)
+        combined_cost = {
+          "low" => solar_cost["low"] + bat_cost["low"],
+          "high" => solar_cost["high"] + bat_cost["high"]
+        }
+        battery_addon = {
+          "batteryKwh" => clean_num(bat_rounded),
           "referenceModel" => ref_battery["name"],
           "referenceBrand" => ref_battery["brand"],
           "referenceUsableCapacity" => ref_battery["usableCapacity"],
@@ -327,13 +317,37 @@ module SolarGridCheck
           "solarDeliveredFromBatteryKwh" => js_round(solar_delivered_kwh),
           "roundTripEfficiency" => ROUND_TRIP_EFFICIENCY,
           "effectiveCyclesPerYear" => EFFECTIVE_CYCLES_PER_YEAR
-        },
-        "dataAsOf" => DATA_AS_OF.dup,
-        "disclaimer" => ESTIMATE_DISCLAIMER
+        }
+      end
+
+      bill_savings = seg_export = total_benefit = payback = nil
+      unless base.key?("financialsUnavailable")
+        bill_savings = js_round(self_consumed_kwh * import_rate)
+        seg_export = js_round(exported_kwh * export_rate)
+        total_benefit = js_round(self_consumed_kwh * import_rate + exported_kwh * export_rate)
+        payback = payback_range(combined_cost["low"], combined_cost["high"], total_benefit)
+      end
+
+      base.merge(
+        "estimatedAnnualSavingsGbp" => total_benefit,
+        "paybackRangeYears" => payback,
+        "batteryKwh" => clean_num(bat_rounded),
+        "selfConsumptionPercent" => if estimated_annual_kwh > 0
+                                      [100, js_round((self_consumed_kwh / estimated_annual_kwh) * 100.0)].min
+                                    else
+                                      0
+                                    end,
+        "selfConsumedKwh" => js_round(self_consumed_kwh),
+        "exportedKwh" => js_round(exported_kwh),
+        "annualBillSavingsGbp" => bill_savings,
+        "annualSegExportGbp" => seg_export,
+        "totalAnnualBenefitGbp" => total_benefit,
+        "combinedCostRangeGbp" => combined_cost,
+        "batteryAddon" => battery_addon
       )
     end
 
-    def compare_uk_solar_regions(system_kwp: DEFAULT_KWP, roof_orientation: DEFAULT_ORIENTATION, roof_pitch_deg: DEFAULT_PITCH)
+    def compare_uk_solar_regions(system_kwp: DEFAULT_KWP, roof_orientation: DEFAULT_ORIENTATION, roof_pitch_deg: DEFAULT_PITCH, now: nil)
       kwp_val = check_number(system_kwp, "systemKwp", MIN_KWP, MAX_KWP)
       unless roof_orientation.is_a?(String) && VALID_ORIENTATIONS.include?(roof_orientation.strip.downcase)
         raise ArgumentError, "roofOrientation must be one of: #{VALID_ORIENTATIONS.join(', ')}."
@@ -351,9 +365,10 @@ module SolarGridCheck
           system_kwp: kwp_val,
           roof_orientation: orient_clean,
           roof_pitch_deg: pitch_val,
-          battery_kwh: 0
+          battery_kwh: 0,
+          now: now
         )
-        {
+        row = {
           "region" => reg["name"],
           "regionSlug" => reg["slug"],
           "postcodeAreas" => areas_by_region[reg["name"]],
@@ -369,7 +384,11 @@ module SolarGridCheck
           "estimatedCo2SavedKg" => est["estimatedCo2SavedKg"],
           "paybackRangeYears" => est["paybackRangeYears"]
         }
+        row["financialsUnavailable"] = est["financialsUnavailable"] if est.key?("financialsUnavailable")
+        row
       end
+      # systemKwp is rounded to 2 decimals in the rows, which is what decides the profile.
+      cap = rows.first["systemKwp"] < COMMERCIAL_THRESHOLD_KWP ? Reference.import_cap_at(now) : nil
 
       {
         "systemKwp" => clean_num(kwp_val),
@@ -379,8 +398,9 @@ module SolarGridCheck
         "regionCount" => rows.length,
         "regions" => rows,
         "source" => DEVELOPERS_URL,
-        "dataAsOf" => DATA_AS_OF.dup,
-        "disclaimer" => ESTIMATE_DISCLAIMER
+        "dataAsOf" => Reference.data_as_of(cap, seg: !cap.nil?),
+        "disclaimer" => ESTIMATE_DISCLAIMER,
+        "attribution" => Reference.source_attribution(cap: !cap.nil?, seg: !cap.nil?)
       }
     end
 
@@ -400,7 +420,7 @@ module SolarGridCheck
         exportable = annual_generation - base_self_use
         solar_charged = [charge_capacity_annual, exportable].min
         delivered_solar = solar_charged * ROUND_TRIP_EFFICIENCY
-        solar_capture_value = [0.0, delivered_solar * peak - solar_charged * DOMESTIC_EXPORT_RATE].max
+        solar_capture_value = [0.0, delivered_solar * peak - solar_charged * SEG_AVERAGE_EXPORT_RATE].max
       end
 
       spare_capacity = [0.0, charge_capacity_annual - solar_charged].max
@@ -440,22 +460,68 @@ module SolarGridCheck
       }
     end
 
+    # The caller's own rates when given, otherwise the Ofgem cap average for the date.
+    def sizing_tariff(tariff_type, peak_rate, off_peak_rate, now)
+      if peak_rate
+        return {
+          "label" => "Rates supplied by the caller", "peak" => peak_rate, "offPeak" => off_peak_rate,
+          "rateSource" => "caller", "note" => nil, "cap" => nil
+        }
+      end
+
+      cap = Reference.import_cap_at(now)
+      if cap.nil?
+        raise ArgumentError, "#{TARIFF_PERIOD_UNAVAILABLE['message']} Give peakRateGbpPerKwh to use your own rate."
+      end
+
+      if tariff_type == "no_direct_debit"
+        return {
+          "label" => "Standard variable, paid by standard credit (Ofgem cap)",
+          "peak" => cap["standardCreditGbpPerKwh"], "offPeak" => nil,
+          "rateSource" => "ofgem_standard_credit", "note" => nil, "cap" => cap
+        }
+      end
+
+      note = case tariff_type
+             when "standard_variable" then nil
+             when "fixed" then FIXED_NOTE
+             else NO_OFF_PEAK_NOTE
+             end
+      {
+        "label" => "Standard variable (Ofgem cap)", "peak" => cap["gbpPerKwh"], "offPeak" => nil,
+        "rateSource" => "ofgem_direct_debit", "note" => note, "cap" => cap
+      }
+    end
+
     def estimate_home_battery_sizing(
       annual_bill_gbp: 1400,
       has_solar: true,
       solar_size_kwp: DEFAULT_KWP,
       battery_kwh: nil,
-      tariff_type: "smart_ev"
+      tariff_type: nil,
+      peak_rate_gbp_per_kwh: nil,
+      off_peak_rate_gbp_per_kwh: nil,
+      now: nil
     )
       bill_val = check_number(annual_bill_gbp, "annualBillGbp", 100.0, 25_000.0)
       raise ArgumentError, "hasSolar must be a boolean." unless has_solar == true || has_solar == false
 
       solar_val = check_number(solar_size_kwp, "solarSizeKwp", 0.0, 50.0)
-      unless tariff_type.is_a?(String) && TARIFF_KEY_MAP.key?(tariff_type)
-        raise ArgumentError, "tariffType must be one of: #{TARIFF_KEY_MAP.keys.join(', ')}."
+      unless tariff_type.nil? || TARIFF_KEYS.include?(tariff_type)
+        raise ArgumentError, "tariffType must be one of: #{TARIFF_KEYS.join(', ')}."
+      end
+      check_number(peak_rate_gbp_per_kwh, "peakRateGbpPerKwh", MIN_PEAK_RATE, MAX_RATE) unless peak_rate_gbp_per_kwh.nil?
+      unless off_peak_rate_gbp_per_kwh.nil?
+        check_number(off_peak_rate_gbp_per_kwh, "offPeakRateGbpPerKwh", 0.0, MAX_RATE)
+        if peak_rate_gbp_per_kwh.nil?
+          raise ArgumentError, "offPeakRateGbpPerKwh needs peakRateGbpPerKwh, the day rate of the same tariff."
+        end
+        if off_peak_rate_gbp_per_kwh >= peak_rate_gbp_per_kwh
+          raise ArgumentError, "offPeakRateGbpPerKwh must be lower than peakRateGbpPerKwh."
+        end
       end
 
-      tariff = TARIFF_KEY_MAP[tariff_type]
+      tariff = sizing_tariff(tariff_type, peak_rate_gbp_per_kwh, off_peak_rate_gbp_per_kwh, now)
       effective_solar = has_solar ? solar_val : 0.0
       standard_sizes = [5, 8.76, 10.37, 13.5]
 
@@ -502,11 +568,13 @@ module SolarGridCheck
           "hasSolar" => has_solar,
           "solarSizeKwp" => clean_num(effective_solar),
           "batteryKwh" => chosen_battery,
-          "tariffType" => tariff_type,
+          "tariffType" => tariff_type || (tariff["rateSource"] == "caller" ? nil : "standard_variable"),
           "tariffLabel" => tariff["label"],
+          "rateSource" => tariff["rateSource"],
           "peakRateGbpPerKwh" => tariff["peak"],
           "offPeakRateGbpPerKwh" => tariff["offPeak"]
         },
+        "tariffNote" => tariff["note"],
         "selected" => {
           "annualSavingsGbp" => selected["annualSavings"],
           "monthlySavingsGbp" => selected["monthlySavings"],
@@ -520,26 +588,30 @@ module SolarGridCheck
             "brand" => rec["brand"],
             "usableCapacity" => rec["usableCapacity"],
             "costRangeGbp" => rec["costRange"].dup,
-            "warranty" => rec["warranty"],
-            "bestFor" => rec["bestFor"]
+            "warranty" => rec["warranty"]
           }
         },
         "sizingComparison" => sizing_comparison,
         "assumptions" => {
           "roundTripEfficiency" => ROUND_TRIP_EFFICIENCY,
           "effectiveCyclesPerYear" => EFFECTIVE_CYCLES_PER_YEAR,
-          "exportRateGbpPerKwh" => DOMESTIC_EXPORT_RATE,
-          "methodology" => "SolarGridCheck UK home battery model: #{(ROUND_TRIP_EFFICIENCY * 100).to_i}% " \
+          "exportRateGbpPerKwh" => SEG_AVERAGE_EXPORT_RATE,
+          "methodology" => "SolarGridCheck home battery model, Great Britain tariffs: #{(ROUND_TRIP_EFFICIENCY * 100).to_i}% " \
                            "round-trip efficiency, #{EFFECTIVE_CYCLES_PER_YEAR} effective cycles/yr, " \
                            "900 kWh/kWp GB central PV yield, 35% baseline solar self-consumption, " \
-                           "#{js_round(DOMESTIC_EXPORT_RATE * 100)}p/kWh typical SEG export, " \
-                           "0.9 ten-year average usable capacity factor, and UK installed battery prices " \
-                           "checked #{PRICES_CHECKED} (0% VAT to Mar 2027). Installed batteries only; " \
+                           "13p/kWh SEG export (average payment to solar up to 4 kW, Apr 2025-Mar 2026, " \
+                           "calculated from Ofgem data and rounded down), " \
+                           "0.9 ten-year average usable capacity factor, and SolarGridCheck's own ranges for UK " \
+                           "battery prices, compiled from public seller and installer pages checked #{PRICES_CHECKED} " \
+                           "(0% VAT to Mar 2027), not quotes. Installed batteries only; " \
                            "costs are for a single unit up to 13.5 kWh."
         },
         "guideUrl" => "#{CALCULATOR_URL}best-home-batteries-uk",
-        "dataAsOf" => DATA_AS_OF.dup,
-        "disclaimer" => ESTIMATE_DISCLAIMER
+        "dataAsOf" => Reference.data_as_of(
+          tariff["cap"], seg: true, standard_credit: tariff["rateSource"] == "ofgem_standard_credit"
+        ),
+        "disclaimer" => ESTIMATE_DISCLAIMER,
+        "attribution" => Reference.source_attribution(cap: !tariff["cap"].nil?, seg: true)
       }
     end
 

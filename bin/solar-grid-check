@@ -6,6 +6,14 @@ require "optparse"
 $LOAD_PATH.unshift(File.expand_path("../lib", __dir__))
 require "solar_grid_check"
 
+# "£756/yr, payback 6.6–8.7 yrs", or the reason when there are no money figures.
+def money_line(data)
+  pb = data["paybackRangeYears"]
+  return (data["financialsUnavailable"] || {})["message"] || "Savings and payback are not available." if pb.nil?
+
+  "\u00A3#{data['totalAnnualBenefitGbp']}/yr, payback #{pb['min']}\u2013#{pb['max']} yrs"
+end
+
 def print_usage
   puts <<~USAGE
     Usage: solar-grid-check <command> [options]
@@ -78,11 +86,9 @@ begin
     if options[:json]
       puts JSON.pretty_generate(data)
     else
-      pb = data["paybackRangeYears"]
       puts "#{data['region']} (#{data['kwp']} kWp, #{data['orientation']} #{data['pitch']}\u00B0, " \
            "battery #{data['batteryKwh']} kWh): #{data['estimatedAnnualKwh']} kWh/yr, " \
-           "\u00A3#{data['totalAnnualBenefitGbp']}/yr, #{data['estimatedCo2SavedKg']} kg CO2/yr, " \
-           "payback #{pb['min']}\u2013#{pb['max']} yrs"
+           "#{data['estimatedCo2SavedKg']} kg CO2/yr, #{money_line(data)}"
     end
 
   when "regions"
@@ -115,7 +121,7 @@ begin
       puts JSON.pretty_generate(data)
     else
       data["regions"].each do |row|
-        puts format("%-18s %4d kWh/kWp  %5d kWh/yr  \u00A3%d/yr", row["region"], row["specificYieldKwhPerKwp"], row["estimatedAnnualKwh"], row["totalAnnualBenefitGbp"])
+        puts format("%-18s %4d kWh/kWp  %5d kWh/yr  %s", row["region"], row["specificYieldKwhPerKwp"], row["estimatedAnnualKwh"], money_line(row))
       end
     end
 
@@ -123,13 +129,14 @@ begin
     options[:annual_bill] = 1400
     options[:has_solar] = true
     options[:solar_kwp] = SolarGridCheck::Reference::DEFAULT_KWP
-    options[:tariff] = "smart_ev"
     OptionParser.new do |o|
       o.on("--annual-bill GBP", Float) { |v| options[:annual_bill] = v }
       o.on("--no-solar") { options[:has_solar] = false }
       o.on("--solar-kwp KWP", Float) { |v| options[:solar_kwp] = v }
       o.on("--battery KWH", Float) { |v| options[:battery] = v }
-      o.on("--tariff TYPE", String) { |v| options[:tariff] = v }
+      o.on("--tariff TYPE", String, "standard_variable, no_direct_debit, fixed or smart_ev") { |v| options[:tariff] = v }
+      o.on("--peak-rate GBP", Float, "day rate in GBP per kWh, 0.30 for 30p") { |v| options[:peak_rate] = v }
+      o.on("--off-peak-rate GBP", Float, "night rate in GBP per kWh") { |v| options[:off_peak_rate] = v }
       o.on("--live") { options[:live] = true }
       o.on("--json") { options[:json] = true }
     end.parse!(ARGV)
@@ -140,7 +147,9 @@ begin
                has_solar: options[:has_solar],
                solar_size_kwp: options[:solar_kwp],
                battery_kwh: options[:battery],
-               tariff_type: options[:tariff]
+               tariff_type: options[:tariff],
+               peak_rate_gbp_per_kwh: options[:peak_rate],
+               off_peak_rate_gbp_per_kwh: options[:off_peak_rate]
              )
            else
              SolarGridCheck.estimate_home_battery_sizing(
@@ -148,7 +157,9 @@ begin
                has_solar: options[:has_solar],
                solar_size_kwp: options[:solar_kwp],
                battery_kwh: options[:battery],
-               tariff_type: options[:tariff]
+               tariff_type: options[:tariff],
+               peak_rate_gbp_per_kwh: options[:peak_rate],
+               off_peak_rate_gbp_per_kwh: options[:off_peak_rate]
              )
            end
 
@@ -160,6 +171,8 @@ begin
       puts "Recommended: #{rec['name']} (#{data['inputs']['batteryKwh']} kWh) \u2014 " \
            "\u00A3#{sel['annualSavingsGbp']}/yr (\u00A3#{sel['monthlySavingsGbp']}/mo), " \
            "payback #{sel['paybackYears'] || '>15'} yrs"
+      puts "Rate: #{data['inputs']['tariffLabel']}, \u00A3#{data['inputs']['peakRateGbpPerKwh']}/kWh"
+      puts data["tariffNote"] if data["tariffNote"]
     end
 
   when "landowner"

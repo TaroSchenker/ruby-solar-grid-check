@@ -18,6 +18,8 @@ module SolarGridCheck
   end
 
   class McpClient
+    MAX_RESPONSE_BYTES = 1_000_000
+
     def initialize(
       endpoint: Reference::MCP_ENDPOINT,
       protocol_version: Reference::MCP_PROTOCOL_VERSIONS.first,
@@ -25,6 +27,7 @@ module SolarGridCheck
       read_timeout: 15
     )
       @uri = URI.parse(endpoint)
+      raise ArgumentError, "endpoint must be an http or https URL." unless @uri.is_a?(URI::HTTP)
       @protocol_version = protocol_version
       @open_timeout = open_timeout
       @read_timeout = read_timeout
@@ -104,7 +107,9 @@ module SolarGridCheck
       has_solar: nil,
       solar_size_kwp: nil,
       battery_kwh: nil,
-      tariff_type: nil
+      tariff_type: nil,
+      peak_rate_gbp_per_kwh: nil,
+      off_peak_rate_gbp_per_kwh: nil
     )
       args = {}
       args["annualBillGbp"] = annual_bill_gbp unless annual_bill_gbp.nil?
@@ -112,6 +117,8 @@ module SolarGridCheck
       args["solarSizeKwp"] = solar_size_kwp unless solar_size_kwp.nil?
       args["batteryKwh"] = battery_kwh unless battery_kwh.nil?
       args["tariffType"] = tariff_type unless tariff_type.nil?
+      args["peakRateGbpPerKwh"] = peak_rate_gbp_per_kwh unless peak_rate_gbp_per_kwh.nil?
+      args["offPeakRateGbpPerKwh"] = off_peak_rate_gbp_per_kwh unless off_peak_rate_gbp_per_kwh.nil?
       call_tool("estimate_home_battery_sizing", args)
     end
 
@@ -147,8 +154,14 @@ module SolarGridCheck
       http.use_ssl = (@uri.scheme == "https")
       http.open_timeout = @open_timeout
       http.read_timeout = @read_timeout
-      resp = http.request(req)
-      parsed = JSON.parse(resp.body)
+      body = +""
+      resp = http.request(req) do |r|
+        r.read_body do |chunk|
+          body << chunk
+          raise McpError.new("The MCP endpoint returned more than 1 MB.") if body.bytesize > MAX_RESPONSE_BYTES
+        end
+      end
+      parsed = JSON.parse(body)
       unless resp.is_a?(Net::HTTPSuccess)
         msg = parsed.is_a?(Hash) && parsed["error"] ? parsed["error"]["message"] : "HTTP #{resp.code}"
         code = parsed.is_a?(Hash) && parsed["error"] ? parsed["error"]["code"] : nil
@@ -157,6 +170,8 @@ module SolarGridCheck
       parsed
     rescue JSON::ParserError => e
       raise McpError.new("Invalid JSON response: #{e.message}")
+    rescue Timeout::Error, SocketError, SystemCallError => e
+      raise McpError.new("Network error contacting #{@uri.host}: #{e.message}")
     end
   end
 end
